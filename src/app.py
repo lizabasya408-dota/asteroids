@@ -40,6 +40,7 @@ class AsteroidsApp:
         self.renderer = SpaceRenderer(self.canvas)
         self.controls = Controls()
         self._last = time.perf_counter()
+        self._next_frame = self._last
 
         self.root.bind("<KeyPress>", self._on_press)
         self.root.bind("<KeyRelease>", self._on_release)
@@ -76,7 +77,16 @@ class AsteroidsApp:
         self.renderer.draw(self.game)
         self.bar.show(self.game.score, self.game.best, self.game.level,
                       self.game.lives)
-        self.root.after(config.FRAME_DELAY_MS, self.tick)
+        # Следующий кадр — по расписанию, ровно через FRAME_TIME после
+        # предыдущего, а не «через 16 мс после конца этого»: иначе время
+        # на расчёт и рисование добавлялось бы к паузе и кадры шли неровно.
+        self._next_frame += config.FRAME_TIME
+        wait = self._next_frame - time.perf_counter()
+        if wait < -config.FRAME_TIME:
+            # Сильно отстали (окно перетаскивали) — начинаем заново.
+            self._next_frame = time.perf_counter()
+            wait = 0
+        self.root.after(max(1, round(wait * 1000)), self.tick)
 
     def run(self) -> None:
         """Запустить первый кадр и главный цикл tkinter."""
