@@ -1,4 +1,4 @@
-"""Главное окно игры: клавиатура и игровой цикл."""
+"""Окно игры, клавиши и главный цикл."""
 
 from __future__ import annotations
 
@@ -6,89 +6,70 @@ import time
 import tkinter as tk
 
 from src import config
-from src.models.game import OVER, START, AsteroidsGame, Controls
-from src.renderers.space_renderer import SpaceRenderer
-from src.widgets.status_bar import StatusBar
-
-# Какая клавиша за какое действие отвечает. Используются названия
-# клавиш (keysym), а не буквы, поэтому раскладка не важна.
-KEYS = {"Left": "left", "Right": "right", "Up": "thrust", "space": "fire"}
+from src.models.game import OVER, Controls, Game
+from src.renderers.field_renderer import FieldRenderer
+from src.widgets.title_bar import TitleBar
 
 
 class AsteroidsApp:
-    """Приложение «Астероиды».
-
-    Хранит игру ``AsteroidsGame``, рисует её через ``SpaceRenderer``,
-    показывает счёт в ``StatusBar`` и следит за клавиатурой.
-    """
+    """Приложение «Простые астероиды»: окно, холст, игра и клавиши."""
 
     def __init__(self) -> None:
-        """Создать окно, строку состояния, холст и игру."""
+        """Создать окно, холст, игру и подписаться на клавиши."""
         self.root = tk.Tk()
-        self.root.title("Астероиды")
         self.root.resizable(False, False)
-        self.root.configure(bg=config.BAR_COLOR)
-
-        self.bar = StatusBar(self.root)
-        self.bar.pack(fill="x")
         self.canvas = tk.Canvas(self.root, width=config.WIDTH,
-                                height=config.HEIGHT,
-                                bg=config.SPACE_COLOR, highlightthickness=0)
+                                height=config.HEIGHT, bg=config.BACKGROUND,
+                                highlightthickness=0)
         self.canvas.pack()
+        self.game = Game()
+        self.renderer = FieldRenderer(self.canvas)
+        self.title = TitleBar(self.root)
+        self.held: set[str] = set()      # названия зажатых клавиш
 
-        self.game = AsteroidsGame()
-        self.renderer = SpaceRenderer(self.canvas)
-        self.controls = Controls()
-        self._last = time.perf_counter()
-        self._next_frame = self._last
+        self.root.bind("<KeyPress>", self.on_press)
+        self.root.bind("<KeyRelease>", self.on_release)
+        # Окно потеряло фокус — считаем, что все клавиши отпустили.
+        self.root.bind("<FocusOut>", lambda event: self.held.clear())
+        self.last = time.perf_counter()
 
-        self.root.bind("<KeyPress>", self._on_press)
-        self.root.bind("<KeyRelease>", self._on_release)
-        # Если окно потеряло фокус, отпускания клавиш мы не узнаем,
-        # поэтому на всякий случай «отпускаем» их все.
-        self.root.bind("<FocusOut>", lambda _e: self._release_all())
+    def controls(self) -> Controls:
+        """Перевести зажатые клавиши в команды для игры.
 
-    def _on_press(self, event: tk.Event) -> None:
-        """Нажатие клавиши: управление, новая игра или пауза."""
-        if event.keysym in KEYS:
-            setattr(self.controls, KEYS[event.keysym], True)
-        elif event.keysym == "Return" and self.game.state in (START, OVER):
-            self.game.new_game()
-        elif event.keysym == "Escape":
+        ``keysym`` — название клавиши; оно не зависит от раскладки.
+        """
+        return Controls(left="Left" in self.held,
+                        right="Right" in self.held,
+                        fire="space" in self.held)
+
+    def on_press(self, event: tk.Event) -> None:
+        """Клавиша нажата: Esc — пауза, Enter — новая игра после конца."""
+        if event.keysym == "Escape":
             self.game.toggle_pause()
+        elif event.keysym == "Return" and self.game.state == OVER:
+            self.game.start()
+        else:
+            self.held.add(event.keysym)
 
-    def _on_release(self, event: tk.Event) -> None:
-        """Отпускание клавиши управления."""
-        if event.keysym in KEYS:
-            setattr(self.controls, KEYS[event.keysym], False)
-
-    def _release_all(self) -> None:
-        """Считать все клавиши управления отпущенными."""
-        self.controls = Controls()
+    def on_release(self, event: tk.Event) -> None:
+        """Клавиша отпущена — забыть её."""
+        self.held.discard(event.keysym)
 
     def tick(self) -> None:
-        """Один кадр: шаг игры, перерисовка, планирование следующего."""
+        """Один кадр: сколько прошло времени → шаг игры → рисование.
+
+        В конце ``root.after`` ставит «будильник»: через 16 мс вызвать
+        ``tick`` снова. Так получается около 60 кадров в секунду.
+        """
         now = time.perf_counter()
-        # Шаг времени — сколько реально прошло с прошлого кадра,
-        # но не больше MAX_STEP, если программа подвисла.
-        dt = min(now - self._last, config.MAX_STEP)
-        self._last = now
-        self.game.update(dt, self.controls)
+        dt = min(now - self.last, config.MAX_STEP)
+        self.last = now
+        self.game.update(dt, self.controls())
         self.renderer.draw(self.game)
-        self.bar.show(self.game.score, self.game.best, self.game.level,
-                      self.game.lives)
-        # Следующий кадр — по расписанию, ровно через FRAME_TIME после
-        # предыдущего, а не «через 16 мс после конца этого»: иначе время
-        # на расчёт и рисование добавлялось бы к паузе и кадры шли неровно.
-        self._next_frame += config.FRAME_TIME
-        wait = self._next_frame - time.perf_counter()
-        if wait < -config.FRAME_TIME:
-            # Сильно отстали (окно перетаскивали) — начинаем заново.
-            self._next_frame = time.perf_counter()
-            wait = 0
-        self.root.after(max(1, round(wait * 1000)), self.tick)
+        self.title.show(self.game)
+        self.root.after(config.FRAME_MS, self.tick)
 
     def run(self) -> None:
-        """Запустить первый кадр и главный цикл tkinter."""
+        """Нарисовать первый кадр и запустить окно."""
         self.tick()
         self.root.mainloop()
